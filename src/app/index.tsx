@@ -1035,7 +1035,7 @@ function App() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor={COLORS.cream} />
+      <StatusBar barStyle="dark-content" />
 
       <View style={styles.mainContent}>
         {activeTab === "Home" && renderHome()}
