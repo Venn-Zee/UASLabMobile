@@ -11,6 +11,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { useSippy } from "../lib/useSippy";
 
 type Tab = "Home" | "Statistics" | "Reminder" | "Profile";
 
@@ -28,8 +29,6 @@ const COLORS = {
   green: "#8BBFA5",
 };
 
-const today = new Date();
-
 const monthNames = [
   "January", "February", "March", "April",
   "May", "June", "July", "August",
@@ -38,43 +37,30 @@ const monthNames = [
 
 const weekDays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-const initialWeeklyData = [
-  { day: "Mon", glasses: 6 },
-  { day: "Tue", glasses: 8 },
-  { day: "Wed", glasses: 5 },
-  { day: "Thu", glasses: 7 },
-  { day: "Fri", glasses: 8 },
-  { day: "Sat", glasses: 4 },
-  { day: "Sun", glasses: 6 },
-];
-
-const initialCalendarData: Record<number, number> = {
-  1: 8, 2: 7, 3: 8, 4: 5, 5: 6,
-  6: 8, 7: 8, 8: 4, 9: 7, 10: 8,
-  11: 6, 12: 8,
-};
-
 const pad = (n: number) => String(n).padStart(2, "0");
 
-type Reminder = { time: string; enabled: boolean };
+const dateKey = (d: Date) =>
+  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 const quickMinutes = [0, 15, 30, 45];
 
 function App() {
   const [activeTab, setActiveTab] = useState<Tab>("Home");
-  const [waterCount, setWaterCount] = useState(4);
-  const [goal, setGoal] = useState(8);
-  const [userName, setUserName] = useState("Silvyana");
-  const [glassSize, setGlassSize] = useState(250);
+  const db = useSippy();
+  const { reminders } = db;
+  const { name: userName, goal, glass_size: glassSize, frequency,
+    reminder_enabled: reminderEnabled } = db.profile;
+  const today = new Date();
 
-  const [reminderEnabled, setReminderEnabled] = useState(true);
-  const [reminders, setReminders] = useState<Reminder[]>([
-    { time: "08:00", enabled: true },
-    { time: "11:00", enabled: true },
-    { time: "14:00", enabled: true },
-    { time: "17:00", enabled: true },
-    { time: "20:00", enabled: true },
-  ]);
+  // Semua statistik dihitung dari drink_logs
+  const perDay: Record<string, number> = {};
+  const mlPerDay: Record<string, number> = {};
+  db.drinks.forEach((d) => {
+    const k = dateKey(new Date(d.logged_at));
+    perDay[k] = (perDay[k] || 0) + 1;
+    mlPerDay[k] = (mlPerDay[k] || 0) + d.ml;
+  });
+  const waterCount = perDay[dateKey(today)] || 0;
 
   // Pop-up tambah / edit jadwal
   const [alarmModalVisible, setAlarmModalVisible] = useState(false);
@@ -82,17 +68,14 @@ function App() {
   const [alarmMinute, setAlarmMinute] = useState(0);
   const [editingTime, setEditingTime] = useState<string | null>(null);
   const [alarmError, setAlarmError] = useState("");
-  const [frequency, setFrequency] = useState("Every day");
 
   const [selectedDate, setSelectedDate] = useState(today.getDate());
   const [calendarMonth, setCalendarMonth] = useState(today.getMonth());
   const [calendarYear, setCalendarYear] = useState(today.getFullYear());
 
   const [showModal, setShowModal] = useState("");
-  const [editName, setEditName] = useState(userName);
-  const [editGoal, setEditGoal] = useState(String(goal));
-
-  const [weeklyData] = useState(initialWeeklyData);
+  const [editName, setEditName] = useState("");
+  const [editGoal, setEditGoal] = useState("");
 
   // Tanggal diisi setelah komponen tampil di client (menghindari hydration error)
   const [todayLabel, setTodayLabel] = useState("");
@@ -128,13 +111,13 @@ function App() {
   };
 
   const confirmDrink = () => {
-    setWaterCount((prev) => prev + 1);
+    db.addDrink();
     setConfirmVisible(false);
   };
 
   const progress = Math.min(waterCount / goal, 1);
   const remaining = Math.max(goal - waterCount, 0);
-  const totalML = waterCount * glassSize;
+  const totalML = mlPerDay[dateKey(today)] || 0;
 
   const openAddAlarm = () => {
     setEditingTime(null);
@@ -153,7 +136,7 @@ function App() {
     setAlarmModalVisible(true);
   };
 
-  const saveAlarm = () => {
+  const saveAlarm = async () => {
     const time = `${pad(alarmHour)}:${pad(alarmMinute)}`;
 
     if (reminders.some((r) => r.time === time && r.time !== editingTime)) {
@@ -161,24 +144,22 @@ function App() {
       return;
     }
 
-    setReminders((prev) => {
-      const next =
-        editingTime === null
-          ? [...prev, { time, enabled: true }]
-          : prev.map((r) => (r.time === editingTime ? { ...r, time } : r));
-      return next.sort((a, b) => a.time.localeCompare(b.time));
-    });
-    setAlarmModalVisible(false);
+    const current = reminders.find((r) => r.time === editingTime);
+    const ok = current
+      ? await db.updateReminder(current.id, { time })
+      : await db.addReminder(time);
+    if (ok) setAlarmModalVisible(false);
+    else setAlarmError("Could not save. Check your connection.");
   };
 
   const deleteAlarm = (time: string) => {
-    setReminders((prev) => prev.filter((r) => r.time !== time));
+    const item = reminders.find((r) => r.time === time);
+    if (item) db.deleteReminder(item.id);
   };
 
   const toggleAlarm = (time: string) => {
-    setReminders((prev) =>
-      prev.map((r) => (r.time === time ? { ...r, enabled: !r.enabled } : r))
-    );
+    const item = reminders.find((r) => r.time === time);
+    if (item) db.updateReminder(item.id, { enabled: !item.enabled });
   };
 
   const stepHour = (delta: number) => {
@@ -209,13 +190,7 @@ function App() {
   };
 
   const getCalendarStatus = (day: number) => {
-    const amount =
-      calendarMonth === today.getMonth() &&
-      calendarYear === today.getFullYear()
-        ? day === today.getDate()
-          ? waterCount
-          : initialCalendarData[day] || 0
-        : initialCalendarData[day] || 0;
+    const amount = perDay[dateKey(new Date(calendarYear, calendarMonth, day))] || 0;
 
     if (amount >= goal) return "complete";
     if (amount >= goal * 0.5) return "almost";
@@ -230,15 +205,29 @@ function App() {
     ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
   ];
 
-  const weeklyAverage = (
-    weeklyData.reduce((sum, item) => sum + item.glasses, 0) / 7
-  ).toFixed(1);
+  const weeklyData = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6 + i);
+    return { day: weekDays[d.getDay()], glasses: perDay[dateKey(d)] || 0 };
+  });
 
-  const totalWeekly = weeklyData.reduce((sum, item) => sum + item.glasses, 0);
+  // Ringkasan untuk bulan yang sedang dilihat di kalender
+  const monthPrefix = dateKey(new Date(calendarYear, calendarMonth, 1)).slice(0, 8);
+  const monthCounts = Object.entries(perDay)
+    .filter(([k]) => k.startsWith(monthPrefix))
+    .map(([, v]) => v);
+  const monthTotal = monthCounts.reduce((a, b) => a + b, 0);
+  const monthAverage = (monthTotal / Math.max(monthCounts.length, 1)).toFixed(1);
+  const successfulDays = monthCounts.filter((v) => v >= goal).length;
 
-  const successfulDays = Object.values(initialCalendarData).filter(
-    (value) => value >= goal
-  ).length;
+  let bestStreak = 0;
+  let streak = 0;
+  let previous = 0;
+  Object.keys(perDay).filter((k) => perDay[k] >= goal).sort().forEach((k) => {
+    const day = Date.parse(k) / 86400000;
+    streak = day - previous === 1 ? streak + 1 : 1;
+    previous = day;
+    bestStreak = Math.max(bestStreak, streak);
+  });
 
   const tabItems: {
     name: Tab;
@@ -453,11 +442,7 @@ function App() {
             {monthNames[calendarMonth]} {selectedDate}
           </Text>
           <Text style={styles.selectedDateAmount}>
-            {calendarMonth === today.getMonth() &&
-            calendarYear === today.getFullYear() &&
-            selectedDate === today.getDate()
-              ? waterCount
-              : initialCalendarData[selectedDate] || 0}{" "}
+            {perDay[dateKey(new Date(calendarYear, calendarMonth, selectedDate))] || 0}{" "}
             glasses recorded
           </Text>
         </View>
@@ -506,19 +491,19 @@ function App() {
         <StatCard
           icon="water-outline"
           label="Total intake"
-          value={`${totalWeekly} glasses`}
+          value={`${monthTotal} glasses`}
         />
         <StatCard
           icon="analytics-outline"
           label="Daily average"
-          value={`${weeklyAverage} glasses`}
+          value={`${monthAverage} glasses`}
         />
         <StatCard
           icon="trophy-outline"
           label="Goals reached"
           value={`${successfulDays} days`}
         />
-        <StatCard icon="flame-outline" label="Best streak" value="5 days" />
+        <StatCard icon="flame-outline" label="Best streak" value={`${bestStreak} days`} />
       </View>
     </ScrollView>
   );
@@ -554,7 +539,7 @@ function App() {
           </View>
           <TouchableOpacity
             style={[styles.switchTrack, reminderEnabled && styles.switchActive]}
-            onPress={() => setReminderEnabled(!reminderEnabled)}
+            onPress={() => db.updateProfile({ reminder_enabled: !reminderEnabled })}
           >
             <View
               style={[
@@ -643,7 +628,7 @@ function App() {
           <TouchableOpacity
             key={item}
             style={styles.frequencyRow}
-            onPress={() => setFrequency(item)}
+            onPress={() => db.updateProfile({ frequency: item })}
           >
             <Text style={styles.frequencyText}>{item}</Text>
             <Ionicons
@@ -784,7 +769,7 @@ function App() {
               <TouchableOpacity
                 style={styles.modalPrimaryButton}
                 onPress={() => {
-                  if (editName.trim()) setUserName(editName.trim());
+                  if (editName.trim()) db.updateProfile({ name: editName.trim() });
                   setShowModal("");
                 }}
               >
@@ -821,7 +806,7 @@ function App() {
                 style={styles.modalPrimaryButton}
                 onPress={() => {
                   const value = Number(editGoal);
-                  if (value >= 1 && value <= 30) setGoal(value);
+                  if (value >= 1 && value <= 30) db.updateProfile({ goal: value });
                   setShowModal("");
                 }}
               >
@@ -838,7 +823,7 @@ function App() {
                   key={value}
                   style={styles.glassChoice}
                   onPress={() => {
-                    setGlassSize(value);
+                    db.updateProfile({ glass_size: value });
                     setShowModal("");
                   }}
                 >
@@ -1038,6 +1023,12 @@ function App() {
       <StatusBar barStyle="dark-content" />
 
       <View style={styles.mainContent}>
+        {db.loading && <Text style={styles.emptyText}>Loading...</Text>}
+        {db.error !== "" && (
+          <TouchableOpacity onPress={db.reload}>
+            <Text style={styles.alarmErrorText}>{db.error} (tap to retry)</Text>
+          </TouchableOpacity>
+        )}
         {activeTab === "Home" && renderHome()}
         {activeTab === "Statistics" && renderStatistics()}
         {activeTab === "Reminder" && renderReminder()}
